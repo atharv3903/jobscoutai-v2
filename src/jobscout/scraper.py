@@ -22,9 +22,11 @@ Kept from v1: the field list, the XPaths (LinkedIn renders the page under body/d
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from .raw_store import RawStore
 from .schema import EMPLOYMENT_TYPES, WORK_TYPES
 
 LISTINGS_PER_PAGE = 25
@@ -84,9 +86,10 @@ def safe_get_text(driver, xpath: str, retries: int = 3, delay: float = 1.0, dire
 
 
 class LinkedInScraper:
-    def __init__(self, driver, sleep: Callable[[float], None] = time.sleep,
+    def __init__(self, driver, store: RawStore, sleep: Callable[[float], None] = time.sleep,
                  page_wait_s: float = 15.0, field_wait_s: float = 0.5):
         self.driver = driver
+        self.store = store
         self.sleep = sleep
         self.page_wait_s = page_wait_s
         self.field_wait_s = field_wait_s
@@ -152,3 +155,50 @@ class LinkedInScraper:
                 continue
             records.append(self.read_listing(d))
         return records, missing
+
+    def run(self, search_url: str, pages: int, run_id: str | None = None) -> dict:
+        run_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
+        self.store.start_run(run_id, search_url, pages)
+        done = self.store.pages_done(run_id)
+        written = missing = 0
+        for p in range(pages):
+            start = p * LISTINGS_PER_PAGE
+            if start in done:
+                continue  # resumed run: this page is already stored
+            records, miss = self.scrape_page(f"{search_url}&start={start}")
+            written += self.store.save_page(run_id, start, records)
+            missing += miss
+        self.store.finish_run(run_id)
+        return {"run_id": run_id, "written": written, "cards_missing": missing}
+
+
+def make_chrome_driver(headless: bool = True):  # pragma: no cover - needs a browser
+    from selenium import webdriver
+    from selenium.webdriver.chrome.options import Options
+
+    opts = Options()
+    if headless:
+        opts.add_argument("--headless=new")
+    for a in ("--no-sandbox", "--disable-dev-shm-usage", "--window-size=1920,1080"):
+        opts.add_argument(a)
+    return webdriver.Chrome(options=opts)
+
+
+def main() -> None:  # pragma: no cover - needs a browser and an account
+    from . import config
+    from .db import get_db
+
+    s = config.load()
+    if not (s.linkedin_email and s.linkedin_password):
+        raise SystemExit("set LINKEDIN_EMAIL and LINKEDIN_PASSWORD")
+    driver = make_chrome_driver()
+    try:
+        sc = LinkedInScraper(driver, RawStore(get_db(s)), page_wait_s=s.page_wait_s)
+        sc.login(s.linkedin_email, s.linkedin_password)
+        print(sc.run(s.search_url, s.pages))
+    finally:
+        driver.quit()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

@@ -183,3 +183,50 @@ def clean_listing(raw: dict) -> dict:
         "followers": parse_followers(raw.get("LinkedIn_Followers")),
         "seen_at": raw.get("date"),
     }
+
+
+def _merge_jobs(listings: list[dict]) -> dict[str, dict]:
+    jobs: dict[str, dict] = {}
+    for x in listings:
+        j = jobs.get(x["job_key"])
+        if j is None:
+            j = jobs[x["job_key"]] = {
+                "_id": x["job_key"], "title": x["title"], "company": x["company"], "company_id": x["company_id"],
+                "employment_type": x["employment_type"], "work_types": [], "locations": [], "industry": x["industry"],
+                "applicants_max": None, "listing_count": 0, "first_seen": x["seen_at"], "last_seen": x["seen_at"],
+                "raw_ids": [],
+            }
+        j["listing_count"] += 1
+        j["raw_ids"].append(x["raw_id"])
+        if x["location"] not in j["locations"] and any(x["location"].values()):
+            j["locations"].append(x["location"])
+        if x["work_type"] not in j["work_types"]:
+            j["work_types"].append(x["work_type"])
+        if x["applicants"] is not None:
+            j["applicants_max"] = max(j["applicants_max"] or 0, x["applicants"])
+        if x["seen_at"] is not None:
+            j["first_seen"] = min(filter(None, (j["first_seen"], x["seen_at"])))
+            j["last_seen"] = max(filter(None, (j["last_seen"], x["seen_at"])))
+    for j in jobs.values():
+        j["location_count"] = len(j["locations"])
+        j["multi_city"] = len({loc["city"] for loc in j["locations"] if loc["city"]}) > 1
+    return jobs
+
+
+def _merge_companies(listings: list[dict]) -> dict[str, dict]:
+    comps: dict[str, dict] = {}
+    for x in listings:
+        if x["company"] is None:
+            continue
+        c = comps.setdefault(x["company_id"], {"_id": x["company_id"], "name": x["company"], "industry": "Unknown",
+                                               "employee_min": None, "employee_max": None, "followers": None,
+                                               "job_keys": set()})
+        c["job_keys"].add(x["job_key"])
+        if c["industry"] == "Unknown":
+            c["industry"] = x["industry"]
+        for k in ("employee_min", "employee_max", "followers"):  # latest non-missing value wins
+            if x[k] is not None:
+                c[k] = x[k]
+    for c in comps.values():
+        c["open_jobs"] = len(c.pop("job_keys"))
+    return comps

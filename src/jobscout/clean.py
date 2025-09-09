@@ -230,3 +230,35 @@ def _merge_companies(listings: list[dict]) -> dict[str, dict]:
     for c in comps.values():
         c["open_jobs"] = len(c.pop("job_keys"))
     return comps
+
+
+def build(db: Database) -> dict:
+    """Rebuild Company and Jobs from all raw listings. Safe to run repeatedly; readers never see empty data."""
+    raw = list(db[RAW].find({}))
+    listings = [clean_listing(r) for r in raw]
+    jobs = _merge_jobs(listings)
+    comps = _merge_companies(listings)
+    build_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
+
+    for coll, docs in ((JOBS, jobs), (COMPANY, comps)):
+        ops = [ReplaceOne({"_id": k}, d | {"build_id": build_id}, upsert=True) for k, d in docs.items()]
+        if ops:
+            db[coll].bulk_write(ops, ordered=False)
+        db[coll].delete_many({"build_id": {"$ne": build_id}})  # stale documents only, after the new ones exist
+    db[JOBS].create_index("company_id")
+    db[JOBS].create_index("title")
+
+    report = {
+        "_id": build_id,
+        "raw_listings": len(raw),
+        "jobs": len(jobs),
+        "companies": len(comps),
+        "listings_merged": len(raw) - len(jobs),
+        "multi_city_jobs": sum(j["multi_city"] for j in jobs.values()),
+        "missing_title": sum(x["title"] is None for x in listings),
+        "missing_company": sum(x["company"] is None for x in listings),
+        "missing_applicants": sum(x["applicants"] is None for x in listings),
+        "finished_at": datetime.now(UTC),
+    }
+    db[BUILDS].insert_one(report)
+    return report

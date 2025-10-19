@@ -22,6 +22,7 @@ from pymongo.database import Database
 
 from . import insights as ins
 from .clean import COMPANY, JOBS
+from .llm import LLMError, make_llm
 
 MAX_LIMIT = 100
 
@@ -105,6 +106,48 @@ def get_insight(name):
     return jsonify({"name": name, "computed_at": doc["computed_at"], "data": doc["insights"].get(name)})
 
 
+# --- ai --------------------------------------------------------------------------------------------------
+ai_bp = Blueprint("ai", __name__)
+MAX_QUESTION = 500
+PROMPT = """You are JobScoutAI's market analyst. Answer the user's question using ONLY the data below, which is
+the insight "{name}" ({description}) computed from {jobs} LinkedIn job postings on {when}.
+If the data does not answer the question, say so. Quote numbers exactly as they appear in the data.
+
+DATA (JSON):
+{data}
+
+QUESTION: {question}
+"""
+
+
+@ai_bp.post("/query")
+def ai_query():
+    body = request.get_json(silent=True) or {}
+    question = str(body.get("question", "")).strip()
+    name = body.get("insight")
+    if not question or name is None:
+        return jsonify({"error": "fields 'question' and 'insight' are required"}), 400
+    if len(question) > MAX_QUESTION:
+        return jsonify({"error": f"question longer than {MAX_QUESTION} characters"}), 400
+    if name not in ins.REGISTRY:
+        return jsonify({"error": f"unknown insight {name!r}", "allowed": list(ins.REGISTRY)}), 400
+    doc = ins.latest(_db())
+    if doc is None:
+        return jsonify({"error": "insights not computed yet"}), 503
+    llm = current_app.config["LLM"]
+    if llm is None:
+        return jsonify({"error": "AI is not configured (set GEMINI_API_KEY)"}), 503
+    import json
+
+    prompt = PROMPT.format(name=name, description=ins.REGISTRY[name][1], jobs=doc["jobs"], when=doc["computed_at"],
+                           data=json.dumps(doc["insights"][name], default=str)[:20_000], question=question)
+    try:
+        answer = llm.generate(prompt)
+    except LLMError as e:
+        return jsonify({"error": f"model call failed: {e}"}), 502
+    return jsonify({"insight": name, "answer": answer})
+
+
 # --- app -------------------------------------------------------------------------------------------------
 
 
@@ -117,10 +160,11 @@ def create_app(db: Database, llm=None, cors_origin: str | None = None) -> Flask:
     app.register_blueprint(jobs_bp, url_prefix="/jobs")
     app.register_blueprint(companies_bp, url_prefix="/companies")
     app.register_blueprint(insights_bp, url_prefix="/insights")
+    app.register_blueprint(ai_bp, url_prefix="/ai")
 
     @app.get("/")
     def health():
-        return {"service": "jobscout", "modules": ["jobs", "companies", "insights"]}
+        return {"service": "jobscout", "modules": ["jobs", "companies", "insights", "ai"]}
 
     return app
 
@@ -128,7 +172,7 @@ def create_app(db: Database, llm=None, cors_origin: str | None = None) -> Flask:
 def main() -> None:  # pragma: no cover
     from .db import get_db
 
-    create_app(get_db()).run(host="127.0.0.1", port=5000, debug=False)
+    create_app(get_db(), make_llm()).run(host="127.0.0.1", port=5000, debug=False)
 
 
 if __name__ == "__main__":  # pragma: no cover

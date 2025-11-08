@@ -24,3 +24,20 @@ The existing tests use synthetic listings and test doubles for MongoDB and the b
 ```sh
 .venv/bin/python -m pytest
 ```
+
+## Run with sample data
+
+Copy `.env.example` to `.env` and point `MONGODB_URI` at a MongoDB instance you control.
+Load listings you have permission to use into `DailyData`, then build the analytics
+and serve the API on localhost.
+
+```sh
+export PYTHONPATH=src
+.venv/bin/python -m jobscout pipeline
+.venv/bin/python -m jobscout serve
+```
+
+The pipeline normalizes listings, folds multi-city duplicates into single jobs,
+and replaces the two derived collections one at a time. The API serves 18
+registered insights. Gemini, when configured, receives the stored result for
+the selected insight. Use a dataset you are permitted to share with that service.

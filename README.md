@@ -41,3 +41,9 @@ The pipeline normalizes listings, folds multi-city duplicates into single jobs,
 and replaces the two derived collections one at a time. The API serves 18
 registered insights. Gemini, when configured, receives the stored result for
 the selected insight. Use a dataset you are permitted to share with that service.
+
+## Dashboard
+
+Use Node.js 20 or newer. From `frontend/`, copy `.env.example` to `.env`,
+then use `npm ci` and `npm run dev`. The default API URL is
+`http://localhost:5000` and the development dashboard runs on port 5173.
